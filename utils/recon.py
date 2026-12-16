@@ -190,14 +190,14 @@ def read_air_scans(air_scans_path: str, rotation: str = 'CW', return_sitk = True
     
     return imgs, headers
 
-def correct_i0_elekta(projections: sitk.Image, reconstruction_ini: str) -> sitk.Image:
+def get_i0_scale_elekta(reconstruction_ini: dict) -> dict:
     """
-    Perform I0 correction for elekta projections using ini file parameters.
+    Get air scan (flood image) mA/ms and the resulting scale factor to the acquisition settings.
     """
     ma_scan = float(reconstruction_ini['RECONSTRUCTION']['tubema'])
     ms_scan = float(reconstruction_ini['RECONSTRUCTION']['tubekvlength'])
     kvFilter = reconstruction_ini['RECONSTRUCTION']['kvfilter']
-    
+
     if kvFilter == 'F1':
         ma_air = float(reconstruction_ini['RECONSTRUCTION']['floodimagefilterma'])
         ms_air = float(reconstruction_ini['RECONSTRUCTION']['floodimagefilterms'])
@@ -208,8 +208,20 @@ def correct_i0_elekta(projections: sitk.Image, reconstruction_ini: str) -> sitk.
         i0_norm = float(reconstruction_ini['RECONSTRUCTION']['floodimageopennorm'])
     else:
         raise ValueError(f"Unknown KVFilter value: {kvFilter}")
-    
-    i0 = i0_norm * (ma_scan * ms_scan) / (ma_air * ms_air)
+
+    return {
+        'AirScanTubeCurrent': ma_air,
+        'AirScanPulseLength': ms_air,
+        'AirScanNorm': i0_norm,
+        'I0ScaleFactor': (ma_scan * ms_scan) / (ma_air * ms_air),
+    }
+
+def correct_i0_elekta(projections: sitk.Image, reconstruction_ini: str) -> sitk.Image:
+    """
+    Perform I0 correction for elekta projections using ini file parameters.
+    """
+    i0_scale = get_i0_scale_elekta(reconstruction_ini)
+    i0 = i0_scale['AirScanNorm'] * i0_scale['I0ScaleFactor']
     projections_corrected = -1 * sitk.Log(sitk.Divide(projections, i0))
     
     return projections_corrected
@@ -396,16 +408,9 @@ def correct_i0_varian(
     air_corr = sitk.GetImageFromArray(air_corr_np)
     air_corr.CopyInformation(projections)
     
-    #Avoid division by zero
-    eps = 1e-6
-    air_corr = sitk.Maximum(air_corr, eps)
-    projections = sitk.Maximum(projections, eps)
-    
     #scale air scan to acquisition settings
     if scale_mode == 'ma':
-        ma_scan, ms_scan, _  = get_scan_parameters(scan_xml_path)
-        ma_air, ms_air = (air_header[0]['KVMilliAmperes'],air_header[0]['KVMilliSeconds'])
-        scale_factor = (ma_scan * ms_scan) / (ma_air * ms_air)
+        scale_factor = get_i0_scale_varian(air_header, scan_xml_path)['I0ScaleFactor']
     # elif scale_mode == 'kvnorm':
     #     kvnorm_air = air_header[0]['KVNormChamber']
     #     kvnorm_scan = projections_header['KVNormChamber']
@@ -414,8 +419,15 @@ def correct_i0_varian(
         scale_factor = 24
     air_corr = sitk.Multiply(air_corr, scale_factor)
     
+    #Avoid division by zero
+    eps = 1e-6
+    air_corr = sitk.Maximum(air_corr, eps)
+    projections = sitk.Maximum(projections, eps)
+    
     #raw signals to line integrals
-    projections_corrected = -1 * sitk.Log(sitk.Divide(projections, air_corr))
+    t = sitk.Divide(projections, air_corr)
+    t = sitk.Clamp(t, sitk.sitkFloat32, 1.0 / 65535.0)
+    projections_corrected = -sitk.Log(t)
     
     return projections_corrected
 
@@ -436,6 +448,20 @@ def get_scan_parameters(xml_path: str):
     kv = root.find(".//Voltage").text # type: ignore
     
     return float(str(ma)), float(str(ms)), float(str(kv))
+
+def get_i0_scale_varian(air_header: list, scan_xml_path: str) -> dict:
+    """
+    Get air scan mA/ms (from the first air scan header) and the resulting scale factor to the acquisition settings.
+    """
+    ma_scan, ms_scan, _ = get_scan_parameters(scan_xml_path)
+    ma_air = float(air_header[0]['KVMilliAmperes'])
+    ms_air = float(air_header[0]['KVMilliSeconds'])
+
+    return {
+        'AirScanTubeCurrent': ma_air,
+        'AirScanPulseLength': ms_air,
+        'I0ScaleFactor': (ma_scan * ms_scan) / (ma_air * ms_air),
+    }
 
 def correct_scatter_varian(
         projections: sitk.Image, 
