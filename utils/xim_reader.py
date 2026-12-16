@@ -328,7 +328,7 @@ def read_xim_image(path: str) -> Tuple[sitk.Image, XimHeader, Dict[str, Any]]:
 
         compressedPixelBufferSize = _read_int32(f)
     
-        buf = np.empty(xdim * ydim + 1, dtype=np.int32)
+        buf = np.empty(xdim * ydim, dtype=np.int32)
         n_first = xdim + 1
         data_first = _read_exact(f, n_first * 4)
         buf[:n_first] = np.frombuffer(data_first, dtype="<i4")
@@ -403,8 +403,8 @@ def read_xim_image(path: str) -> Tuple[sitk.Image, XimHeader, Dict[str, Any]]:
                 f"Decoded pixels mismatch: i={i}, expected {xdim*ydim}"
             )
 
-    # Drop the sentinel at index 0; reshape to (Y, X)
-    img = buf[1 : xdim * ydim + 1].reshape(ydim, xdim)
+    # Reshape decoded pixels to (Y,X)
+    img = buf.reshape(ydim, xdim)
 
     sitk_img = sitk.GetImageFromArray(img)
 
