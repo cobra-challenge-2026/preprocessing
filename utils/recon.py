@@ -510,6 +510,7 @@ def correct_scatter_varian(
             iterations=8,
             padding=padding
         )
+        I_cor_sc[(I_raw == 0) & (I_air == 0)] = 0.0
         projections_sc_np[i,:,:] = I_cor_sc
         scatter_np[i,:,:] = scatter_estimate
 
